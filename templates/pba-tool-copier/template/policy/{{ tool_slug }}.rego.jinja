@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: Apache-2.0
+# Deny-by-default OPA policy for {{ tool_name }} (aligned with core.rego decision schema)
+
+package pba.holon.tools.{{ tool_slug }}
+
+import rego.v1
+
+default allow := false
+
+deny_reasons contains "DENY_EMPTY_TENANT" if {
+	trim_space(object.get(input, "tenant_id", "")) == ""
+}
+
+deny_reasons contains "DENY_EMPTY_TENANT" if {
+	trim_space(object.get(input, "actor_tenant_id", "")) == ""
+}
+
+deny_reasons contains "DENY_TENANT_MISMATCH" if {
+	t := trim_space(object.get(input, "tenant_id", ""))
+	a := trim_space(object.get(input, "actor_tenant_id", ""))
+	t != ""
+	a != ""
+	t != a
+}
+
+deny_reasons contains "DENY_SCOPE_NOT_GRANTED" if {
+	object.get(input, "scope", "") != "{{ tenant_scope }}"
+}
+
+deny_reasons contains "DENY_T3_DIRECT_COMMIT_FORBIDDEN" if {
+	object.get(input, "requested_commit_mode", "draft_only") != "draft_only"
+}
+
+deny_reasons contains "DENY_T3_DIRECT_COMMIT_FORBIDDEN" if {
+	object.get(input, "bypass_hitl", false) == true
+}
+
+allow if {
+	count(deny_reasons) == 0
+}
+
+decision := {
+	"allow": allow,
+	"effect_tier": "{{ effect_tier }}",
+	"requires_human_approval": true,
+	"reason": reason_code,
+	"deny_reasons": sort([r | some r in deny_reasons]),
+}
+
+reason_code := "ALLOW_{{ tool_slug | upper }}" if {
+	allow
+} else := sorted[0] if {
+	sorted := sort([r | some r in deny_reasons])
+	count(sorted) > 0
+} else := "DENY_DEFAULT"

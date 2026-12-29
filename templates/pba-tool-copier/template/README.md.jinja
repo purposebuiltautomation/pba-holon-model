@@ -1,0 +1,18 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+# {{ tool_name }}
+
+Generated from `holon-reference/templates/pba-tool-copier/`.
+
+- **Tool Slug:** `{{ tool_slug }}`
+- **Granted Scope:** `{{ tenant_scope }}`
+- **Effect Tier:** `{{ effect_tier }}`
+- **Organization Domain:** `{{ author_org }}`
+
+## Build & Test
+
+```bash
+cargo test
+cargo build --release --target wasm32-unknown-unknown
+opa test policy/
+```

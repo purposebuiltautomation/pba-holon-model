@@ -1,0 +1,104 @@
+# SPDX-License-Identifier: Apache-2.0
+# Layered Sovereign Deployment (Hardened per Stage-2 Audit W7):
+#   Tier 0 (Default single-container SQLite WAL):
+#     podman compose -f holon-reference/compose.yaml up --build
+#   Tier 1 (Multi-tenant PostgreSQL 17 FORCE ROW LEVEL SECURITY):
+#     podman compose -f holon-reference/compose.yaml --profile postgres up --build
+
+services:
+  holon-kernel:
+    build:
+      context: .
+      dockerfile: Containerfile
+    image: localhost/pba-holon-model:v0.1-alpha
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      PBA_BIND_ADDR: "0.0.0.0"
+      PBA_PORT: "8080"
+      PBA_STORE_BACKEND: "${PBA_STORE_BACKEND:-sqlite}"
+      PBA_SQLITE_PATH: "/data/holon.db"
+      PBA_DATABASE_URL: "${PBA_DATABASE_URL:-}"
+      PBA_FUEL_BUDGET: "${PBA_FUEL_BUDGET:-5000000}"
+      PBA_ALLOW_FUEL_PROBE: "${PBA_ALLOW_FUEL_PROBE:-true}"
+      PBA_REQUIRE_TENANT_HEADER: "${PBA_REQUIRE_TENANT_HEADER:-false}"
+    volumes:
+      - holon_sqlite_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=16m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 64
+    mem_limit: 256m
+
+  holon-postgres:
+    image: docker.io/library/postgres:17-alpine
+    profiles: ["postgres"]
+    networks:
+      - holon_internal
+    environment:
+      POSTGRES_DB: "holon"
+      POSTGRES_USER: "postgres"
+      POSTGRES_PASSWORD: "${HOLON_PG_ADMIN_PASSWORD:-holon_admin_dev_only}"
+    volumes:
+      - ./migrations/001_holon_rls.sql:/docker-entrypoint-initdb.d/001_holon_rls.sql:ro
+      - holon_pg_data:/var/lib/postgresql/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d holon"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    mem_limit: 256m
+
+  holon-kernel-postgres:
+    build:
+      context: .
+      dockerfile: Containerfile
+    image: localhost/pba-holon-model:v0.1-alpha
+    profiles: ["postgres"]
+    networks:
+      - holon_internal
+    depends_on:
+      holon-postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8081:8080"
+    environment:
+      PBA_BIND_ADDR: "0.0.0.0"
+      PBA_PORT: "8080"
+      PBA_STORE_BACKEND: "postgres"
+      PBA_DATABASE_URL: "postgres://holon_app:${HOLON_PG_APP_PASSWORD:-holon_dev_only_replace_in_prod}@holon-postgres:5432/holon"
+      PBA_FUEL_BUDGET: "${PBA_FUEL_BUDGET:-5000000}"
+      PBA_ALLOW_FUEL_PROBE: "${PBA_ALLOW_FUEL_PROBE:-true}"
+      PBA_REQUIRE_TENANT_HEADER: "${PBA_REQUIRE_TENANT_HEADER:-false}"
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=16m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 64
+    mem_limit: 256m
+
+networks:
+  holon_internal:
+    internal: false
+
+volumes:
+  holon_sqlite_data:
+  holon_pg_data:

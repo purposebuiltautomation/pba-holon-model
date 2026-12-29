@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+# OPA unit tests for {{ tool_name }}
+
+package pba.holon.tools.{{ tool_slug }}_test
+
+import rego.v1
+
+import data.pba.holon.tools.{{ tool_slug }}
+
+test_allow_valid_scope if {
+	res := {{ tool_slug }}.decision with input as {
+		"tenant_id": "{{ author_org }}",
+		"actor_tenant_id": "{{ author_org }}",
+		"scope": "{{ tenant_scope }}",
+		"requested_commit_mode": "draft_only",
+		"bypass_hitl": false,
+	}
+	res.allow == true
+	res.effect_tier == "{{ effect_tier }}"
+}
+
+test_deny_egress_or_direct_commit if {
+	res := {{ tool_slug }}.decision with input as {
+		"tenant_id": "{{ author_org }}",
+		"actor_tenant_id": "{{ author_org }}",
+		"scope": "egress.external",
+		"requested_commit_mode": "direct_commit",
+		"bypass_hitl": true,
+	}
+	res.allow == false
+	count(res.deny_reasons) >= 2
+}

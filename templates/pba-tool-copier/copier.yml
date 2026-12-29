@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copier template for scaffolding new PBA Holon Molecular .wasm Workers (W5 hardened)
+
+_subdirectory: template
+_min_copier_version: "9.0.0"
+
+tool_name:
+  type: str
+  help: "Human-readable name for the governed WebAssembly tool"
+  default: "Invoice Triage Worker"
+  validator: "{% if not (tool_name | regex_search('^[A-Za-z0-9 _-]{3,64}$')) %}tool_name must be 3-64 alphanumeric/space/hyphen/underscore chars{% endif %}"
+
+tool_slug:
+  type: str
+  help: "Lowercase snake_case identifier for crate and policy package"
+  default: "invoice_triage"
+  validator: "{% if not (tool_slug | regex_search('^[a-z][a-z0-9_]{2,31}$')) %}tool_slug must match ^[a-z][a-z0-9_]{2,31}${% endif %}"
+
+tenant_scope:
+  type: str
+  help: "Capability scope granted in OPA Rego policy"
+  default: "invoice.draft"
+  validator: "{% if not (tenant_scope | regex_search('^[a-z][a-z0-9_]{1,24}\\.[a-z][a-z0-9_]{1,24}$')) %}tenant_scope must match domain.action (lowercase){% endif %}"
+
+effect_tier:
+  type: str
+  help: "UPM Effect Tier (T0, T1, T2, or T3)"
+  choices:
+    - T0
+    - T1
+    - T2
+    - T3
+  default: T3
+
+author_org:
+  type: str
+  help: "Synthetic or organization domain (RFC 2606 .example default)"
+  default: "acme.example"
+  validator: "{% if not (author_org | regex_search('^[a-z0-9][a-z0-9.-]{1,62}[a-z0-9]$')) %}author_org must be a lowercase domain identifier{% endif %}"

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "pba-holon-worker-triage"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Sandboxed WebAssembly molecular triage worker implementing pba:molecular@1.0.0 with zero ambient authority"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

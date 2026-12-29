@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: Apache-2.0
+// Canonical PBA Molecular Worker Contract v1 (WASI 0.2 / WIT Component Interface)
+
+package pba:molecular@1.0.0;
+
+interface types {
+    enum effect-tier {
+        t0-read,
+        t1-reversible,
+        t2-scoped,
+        t3-human-gated,
+    }
+
+    enum policy-verdict {
+        allow,
+        deny,
+    }
+
+    record capability-grant {
+        grant-id: string,
+        tenant-id: string,
+        scope: string,
+        effect-tier: effect-tier,
+        fuel-budget: u64,
+        policy-sha256: string,
+    }
+
+    record worker-invocation {
+        invocation-id: string,
+        tenant-id: string,
+        actor-tenant-id: string,
+        scope: string,
+        action: string,
+        subject: string,
+        body: string,
+        traceparent: string,
+        grant: capability-grant,
+    }
+
+    record artifact-ref {
+        sha256: string,
+        media-type: string,
+        byte-len: u64,
+    }
+
+    record obs-event {
+        event-kind: string,
+        outcome: string,
+        traceparent: string,
+        classification: string,
+        redacted-fields-count: u32,
+        zero-pii-echo: bool,
+    }
+
+    record worker-result {
+        invocation-id: string,
+        status: string,
+        effect-tier: effect-tier,
+        classification: string,
+        severity: string,
+        draft-summary: string,
+        draft-artifact: option<artifact-ref>,
+        redacted-fields-count: u32,
+        requires-human-approval: bool,
+        zero-pii-echo: bool,
+    }
+}
+
+interface ports {
+    use types.{artifact-ref, obs-event};
+
+    /// Store a content-addressed proposal artifact in the controller-owned artifact store.
+    /// Returns the verified SHA-256 artifact reference.
+    artifact-store: func(media-type: string, payload: list<u8>) -> result<artifact-ref, string>;
+
+    /// Emit a metadata-only System 3* observability event.
+    /// Implementations MUST reject or never include raw payloads or PII.
+    obs-emit: func(event: obs-event) -> result<_, string>;
+}
+
+world pba-worker {
+    use types.{worker-invocation, worker-result};
+
+    /// Declared capability ports only. Zero ambient filesystem, network, clock, or env access.
+    import ports;
+
+    /// Execute one bounded, policy-admitted molecular worker attempt.
+    export execute: func(req: worker-invocation) -> result<worker-result, string>;
+}

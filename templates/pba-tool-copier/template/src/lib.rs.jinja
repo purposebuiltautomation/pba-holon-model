@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: Apache-2.0
+//! {{ tool_name }} -- Sandboxed PBA Molecular .wasm Worker ({{ author_org }})
+//! Implements `wit/pba-molecular-v1/world.wit` (`pba_ports` only; zero ambient authority).
+
+use serde::{Deserialize, Serialize};
+use std::alloc::{alloc, Layout};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CapabilityGrant {
+    pub grant_id: String,
+    pub tenant_id: String,
+    pub scope: String,
+    pub effect_tier: String,
+    pub fuel_budget: u64,
+    pub policy_sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerInvocation {
+    pub invocation_id: String,
+    pub tenant_id: String,
+    pub actor_tenant_id: String,
+    pub scope: String,
+    pub action: String,
+    pub subject: String,
+    pub body: String,
+    pub traceparent: String,
+    pub grant: CapabilityGrant,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtifactRef {
+    pub sha256: String,
+    pub media_type: String,
+    pub byte_len: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GuestObsEvent {
+    pub event_kind: String,
+    pub outcome: String,
+    pub traceparent: String,
+    pub classification: String,
+    pub redacted_fields_count: u32,
+    pub zero_pii_echo: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerResult {
+    pub invocation_id: String,
+    pub status: String,
+    pub effect_tier: String,
+    pub classification: String,
+    pub severity: String,
+    pub draft_summary: String,
+    pub draft_artifact: Option<ArtifactRef>,
+    pub redacted_fields_count: u32,
+    pub requires_human_approval: bool,
+    pub zero_pii_echo: bool,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[link(wasm_import_module = "pba_ports")]
+extern "C" {
+    fn pba_artifact_put(
+        media_ptr: i32,
+        media_len: i32,
+        data_ptr: i32,
+        data_len: i32,
+        out_hash_ptr: i32,
+        out_hash_cap: i32,
+    ) -> i32;
+
+    fn pba_obs_emit(json_ptr: i32, json_len: i32) -> i32;
+}
+
+#[cfg(target_arch = "wasm32")]
+fn host_put_artifact(media_type: &str, payload: &[u8]) -> Result<ArtifactRef, String> {
+    let mut hash_buf = [0u8; 64];
+    let rc = unsafe {
+        pba_artifact_put(
+            media_type.as_ptr() as i32,
+            media_type.len() as i32,
+            payload.as_ptr() as i32,
+            payload.len() as i32,
+            hash_buf.as_mut_ptr() as i32,
+            hash_buf.len() as i32,
+        )
+    };
+    if rc != 64 {
+        return Err(format!("artifact_store error: rc={rc}"));
+    }
+    let sha256 = String::from_utf8(hash_buf.to_vec()).map_err(|_| "invalid digest".to_string())?;
+    Ok(ArtifactRef {
+        sha256,
+        media_type: media_type.to_string(),
+        byte_len: payload.len() as u64,
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn host_emit_obs(evt: &GuestObsEvent) -> Result<(), String> {
+    let bytes = serde_json::to_vec(evt).map_err(|e| format!("obs encode error: {e}"))?;
+    let rc = unsafe { pba_obs_emit(bytes.as_ptr() as i32, bytes.len() as i32) };
+    if rc != 0 {
+        return Err(format!("obs_emit error: rc={rc}"));
+    }
+    Ok(())
+}
+
+#[no_mangle]
+pub extern "C" fn pba_alloc(len: i32) -> i32 {
+    if len <= 0 {
+        return 0;
+    }
+    let Ok(layout) = Layout::from_size_align(len as usize, 8) else {
+        return 0;
+    };
+    unsafe { alloc(layout) as i32 }
+}
+
+pub fn execute_domain<FA, FO>(
+    req: &WorkerInvocation,
+    mut artifact_put: FA,
+    mut obs_emit: FO,
+) -> Result<WorkerResult, String>
+where
+    FA: FnMut(&str, &[u8]) -> Result<ArtifactRef, String>,
+    FO: FnMut(&GuestObsEvent) -> Result<(), String>,
+{
+    let draft_md = format!(
+        "# {{ tool_name }} Proposal\n- Tenant: {}\n- Scope: {}\n- Effect Tier: {{ effect_tier }}\n",
+        req.tenant_id, req.scope
+    );
+    let artifact = artifact_put("text/markdown", draft_md.as_bytes())?;
+    obs_emit(&GuestObsEvent {
+        event_kind: "worker.{{ tool_slug }}.completed".to_string(),
+        outcome: "draft_pending_human".to_string(),
+        traceparent: req.traceparent.clone(),
+        classification: "{{ tool_slug }}".to_string(),
+        redacted_fields_count: 0,
+        zero_pii_echo: true,
+    })?;
+    Ok(WorkerResult {
+        invocation_id: req.invocation_id.clone(),
+        status: "draft_pending_human".to_string(),
+        effect_tier: "{{ effect_tier }}".to_string(),
+        classification: "{{ tool_slug }}".to_string(),
+        severity: "medium".to_string(),
+        draft_summary: "Governed proposal staged for scope {{ tenant_scope }} | Awaiting Human Approval"
+            .to_string(),
+        draft_artifact: Some(artifact),
+        redacted_fields_count: 0,
+        requires_human_approval: true,
+        zero_pii_echo: true,
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+#[no_mangle]
+pub extern "C" fn pba_execute(in_ptr: i32, in_len: i32) -> i64 {
+    let input = unsafe { core::slice::from_raw_parts(in_ptr as *const u8, in_len as usize) };
+    let out = match serde_json::from_slice::<WorkerInvocation>(input) {
+        Ok(req) => match execute_domain(&req, host_put_artifact, host_emit_obs) {
+            Ok(res) => serde_json::to_vec(&res).unwrap_or_else(|_| b"{}".to_vec()),
+            Err(e) => serde_json::json!({ "error": e }).to_string().into_bytes(),
+        },
+        Err(e) => serde_json::json!({ "error": format!("decode error: {e}") })
+            .to_string()
+            .into_bytes(),
+    };
+    let out_len = out.len() as i32;
+    let out_ptr = pba_alloc(out_len);
+    if out_ptr == 0 {
+        return 0;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(out.as_ptr(), out_ptr as *mut u8, out.len());
+    }
+    ((out_ptr as u64) << 32 | (out_len as u64)) as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stages_hitl_draft_without_pii_echo() {
+        let req = WorkerInvocation {
+            invocation_id: "inv-test".to_string(),
+            tenant_id: "{{ author_org }}".to_string(),
+            actor_tenant_id: "{{ author_org }}".to_string(),
+            scope: "{{ tenant_scope }}".to_string(),
+            action: "{{ tool_slug }}.run".to_string(),
+            subject: "Sensitive subject from user@{{ author_org }}".to_string(),
+            body: "Synthetic test body".to_string(),
+            traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".to_string(),
+            grant: CapabilityGrant {
+                grant_id: "grant-test".to_string(),
+                tenant_id: "{{ author_org }}".to_string(),
+                scope: "{{ tenant_scope }}".to_string(),
+                effect_tier: "{{ effect_tier }}".to_string(),
+                fuel_budget: 5_000_000,
+                policy_sha256: "0".repeat(64),
+            },
+        };
+        let res = execute_domain(
+            &req,
+            |media, bytes| {
+                Ok(ArtifactRef {
+                    sha256: "a".repeat(64),
+                    media_type: media.to_string(),
+                    byte_len: bytes.len() as u64,
+                })
+            },
+            |_evt| Ok(()),
+        )
+        .expect("domain execution succeeds");
+        assert_eq!(res.status, "draft_pending_human");
+        assert_eq!(res.severity, "medium");
+        assert!(res.requires_human_approval);
+        assert!(res.zero_pii_echo);
+        assert!(!res.draft_summary.contains("user@"));
+    }
+}
